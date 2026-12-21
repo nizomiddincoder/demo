@@ -353,9 +353,16 @@ router.get('/production', adminOrWh, async (req, res, next) => {
   try {
     const isAdmin = req.user.role === 'admin';
     const { rows } = await q(`
-      SELECT b.id, b.qty, b.note, b.by_name, ${fmtT('b.created_at')} AS t, p.name AS product,
-        (SELECT json_agg(json_build_object('name', m.name, 'unit', m.unit, 'qty', u.qty, 'price', m.price_uzs) ORDER BY m.name)
-         FROM material_usage u JOIN materials m ON m.id = u.material_id WHERE u.batch_id = b.id) AS items
+      SELECT b.id, b.qty, b.note, b.by_name, b.status, b.received_by, ${fmtT('b.created_at')} AS t,
+        CASE WHEN b.received_at IS NULL THEN NULL ELSE ${fmtT('b.received_at')} END AS rt, p.name AS product,
+        -- kutilayotgan partiya: sarf hali yozilmagan, retsept bo'yicha hisoblab ko'rsatiladi
+        CASE WHEN b.status = 'pending' THEN
+          (SELECT json_agg(json_build_object('name', m.name, 'unit', m.unit, 'qty', pm.qty * b.qty, 'price', m.price_uzs) ORDER BY m.name)
+           FROM product_materials pm JOIN materials m ON m.id = pm.material_id WHERE pm.product_id = b.product_id)
+        ELSE
+          (SELECT json_agg(json_build_object('name', m.name, 'unit', m.unit, 'qty', u.qty, 'price', m.price_uzs) ORDER BY m.name)
+           FROM material_usage u JOIN materials m ON m.id = u.material_id WHERE u.batch_id = b.id)
+        END AS items
       FROM production_batches b JOIN products p ON p.id = b.product_id ORDER BY b.id DESC LIMIT 100`);
     const writeoffs = (await q(`
       SELECT u.id, u.qty, u.note, u.by_name, ${fmtT('u.created_at')} AS t, m.name, m.unit
@@ -364,7 +371,8 @@ router.get('/production', adminOrWh, async (req, res, next) => {
       batches: rows.map(r => {
         const items = (r.items || []).map(i => ({ name: i.name, unit: i.unit, qty: num(i.qty),
           ...(isAdmin ? { cost: i.price == null ? null : Math.round(num(i.qty) * num(i.price)) } : {}) }));
-        return { id: r.id, product: r.product, qty: num(r.qty), note: r.note || '', by: r.by_name, t: r.t, items,
+        return { id: r.id, product: r.product, qty: num(r.qty), note: r.note || '', by: r.by_name, t: r.t,
+          status: r.status, received_by: r.received_by || '', received_t: r.rt || '', items,
           ...(isAdmin ? { cost: items.reduce((a, i) => a + (i.cost || 0), 0) } : {}) };
       }),
       writeoffs: writeoffs.map(w => ({ id: w.id, name: w.name, unit: w.unit, qty: num(w.qty), note: w.note || '', by: w.by_name, t: w.t }))
@@ -372,49 +380,65 @@ router.get('/production', adminOrWh, async (req, res, next) => {
   } catch (e) { next(e); }
 });
 
-// Mahsulot tayyorlash: retsept × miqdor xomashyo ombordan ayriladi (yetmasa — xato)
+// 1-bosqich: mahsulot tayyorlandi — partiya «kutilmoqda» holatida yoziladi.
+// Bu bosqichda xomashyo AYRILMAYDI va tayyor mahsulot qoldig'i OSHMAYDI.
 router.post('/production', adminOrWh, async (req, res, next) => {
-  const client = await pool.connect();
   try {
     const productId = +req.body.product_id;
     const qty = Number(req.body.qty);
     if (!productId) throw new Error('Mahsulotni tanlang');
     if (!(qty > 0) || qty > 1e6) throw new Error('Miqdorni to\'g\'ri kiriting');
+    const prod = (await q('SELECT id FROM products WHERE id = $1 AND is_deleted = false', [productId])).rows[0];
+    if (!prod) throw new Error('Mahsulot topilmadi');
+    const has = (await q('SELECT count(*) AS n FROM product_materials WHERE product_id = $1', [productId])).rows[0];
+    if (!num(has.n)) throw new Error('Bu mahsulotda retsept yo\'q. Avval «Mahsulot yaratish» bo\'limida xomashyo tarkibini kiriting');
+    const b = (await q(`INSERT INTO production_batches (product_id, qty, note, by_name, by_role, status) VALUES ($1, $2, $3, $4, $5, 'pending') RETURNING id`,
+      [productId, qty, cleanText(req.body.note, 200), req.user.name || req.user.role, req.user.role])).rows[0];
+    res.json({ ok: true, id: b.id, status: 'pending' });
+  } catch (e) { next(e); }
+});
+
+// 2-bosqich: omborga kirim qilish — shu paytda retsept × miqdor xomashyo ombordan ayriladi (yetmasa — xato)
+router.post('/production/:id/receive', adminOrWh, async (req, res, next) => {
+  const client = await pool.connect();
+  try {
     await client.query('BEGIN');
     await client.query('LOCK TABLE material_usage IN SHARE ROW EXCLUSIVE MODE');
-    const prod = (await client.query('SELECT name FROM products WHERE id = $1 AND is_deleted = false', [productId])).rows[0];
-    if (!prod) throw new Error('Mahsulot topilmadi');
+    const b = (await client.query('SELECT id, product_id, qty, status FROM production_batches WHERE id = $1 FOR UPDATE', [req.params.id])).rows[0];
+    if (!b) throw new Error('Partiya topilmadi');
+    if (b.status !== 'pending') throw new Error('Bu partiya allaqachon omborga kirim qilingan');
+    const who = req.user.name || req.user.role;
     const need = (await client.query(`
       SELECT pm.material_id, pm.qty * $2 AS need, m.name, m.unit, ${STOCK_SQL} AS stock
-      FROM product_materials pm JOIN materials m ON m.id = pm.material_id WHERE pm.product_id = $1`, [productId, qty])).rows;
+      FROM product_materials pm JOIN materials m ON m.id = pm.material_id WHERE pm.product_id = $1`, [b.product_id, b.qty])).rows;
     if (!need.length) throw new Error('Bu mahsulotda retsept yo\'q. Avval «Mahsulot yaratish» bo\'limida xomashyo tarkibini kiriting');
     const lack = need.filter(n => num(n.stock) + 1e-9 < num(n.need));
-    if (lack.length) throw new Error('Omborda yetmaydi: ' + lack.map(n => `${n.name} — kerak ${+num(n.need).toFixed(3)} ${n.unit}, bor ${+num(n.stock).toFixed(3)}`).join('; '));
-    const b = (await client.query(`INSERT INTO production_batches (product_id, qty, note, by_name, by_role) VALUES ($1, $2, $3, $4, $5) RETURNING id`,
-      [productId, qty, cleanText(req.body.note, 200), req.user.name || req.user.role, req.user.role])).rows[0];
+    if (lack.length) throw new Error('Omborda xomashyo yetmaydi: ' + lack.map(n => `${n.name} — kerak ${+num(n.need).toFixed(3)} ${n.unit}, bor ${+num(n.stock).toFixed(3)}`).join('; '));
     for (const n of need) {
       await client.query(`INSERT INTO material_usage (material_id, batch_id, qty, kind, by_name) VALUES ($1, $2, $3, 'production', $4)`,
-        [n.material_id, b.id, n.need, req.user.name || req.user.role]);
+        [n.material_id, b.id, n.need, who]);
     }
     // Retseptdagi xarajatlar (elektr, transport...) shu partiya hajmiga qarab Chiqimlarga yoziladi
-    const outQty = num((await client.query('SELECT recipe_output FROM products WHERE id = $1', [productId])).rows[0].recipe_output) || 1;
+    const outQty = num((await client.query('SELECT recipe_output FROM products WHERE id = $1', [b.product_id])).rows[0].recipe_output) || 1;
     await client.query(`INSERT INTO batch_costs (batch_id, category, amount_uzs)
-      SELECT $1, category, round(amount_uzs * $3::numeric / $4::numeric) FROM product_costs WHERE product_id = $2`, [b.id, productId, qty, outQty]);
+      SELECT $1, category, round(amount_uzs * $3::numeric / $4::numeric) FROM product_costs WHERE product_id = $2`, [b.id, b.product_id, b.qty, outQty]);
+    await client.query(`UPDATE production_batches SET status = 'received', received_at = now(), received_by = $2 WHERE id = $1`, [b.id, who]);
     await client.query('COMMIT');
-    res.json({ ok: true, id: b.id });
+    res.json({ ok: true });
   } catch (e) { await client.query('ROLLBACK').catch(() => {}); next(e); }
   finally { client.release(); }
 });
 
-// Ishlab chiqarishni bekor qilish — xomashyo omborga qaytadi (faqat rahbar)
-router.delete('/production/:id', adminOnly, async (req, res, next) => {
+// Bekor qilish: kutilayotgan partiyani admin ham omborchi ham o'chiradi; qabul qilinganini faqat rahbar (xomashyo omborga qaytadi)
+router.delete('/production/:id', adminOrWh, async (req, res, next) => {
   try {
-    const r = await q('DELETE FROM production_batches WHERE id = $1', [req.params.id]);
-    if (!r.rowCount) throw new Error('Topilmadi');
+    const b = (await q('SELECT status FROM production_batches WHERE id = $1', [req.params.id])).rows[0];
+    if (!b) throw new Error('Topilmadi');
+    if (b.status !== 'pending' && req.user.role !== 'admin') return res.status(403).json({ error: 'Qabul qilingan partiyani faqat rahbar bekor qila oladi' });
+    await q('DELETE FROM production_batches WHERE id = $1', [req.params.id]);
     res.json({ ok: true });
   } catch (e) { next(e); }
 });
-
 // Brak / yo'qotish — xomashyoni hisobdan chiqarish
 router.post('/materials/:id/writeoff', adminOrWh, async (req, res, next) => {
   const client = await pool.connect();

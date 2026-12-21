@@ -58,7 +58,7 @@ async function snapshot() {
     sources: (await q(`SELECT source AS k, count(*) AS c, count(*) FILTER (WHERE stage = 'won') AS w FROM leads WHERE is_deleted = false AND (created_at AT TIME ZONE '${TZ}') >= ${MS} GROUP BY 1 ORDER BY 2 DESC`)).rows.map(r => ({ k: r.k, c: num(r.c), w: num(r.w) })) };
   // Ombor
   s.low_products = (await q(`SELECT * FROM (SELECT p.name AS n,
-      coalesce((SELECT sum(b.qty) FROM production_batches b WHERE b.product_id = p.id), 0) - coalesce((SELECT sum(si.qty) FROM sale_items si JOIN sales v ON v.id = si.sale_id WHERE si.product_id = p.id AND v.is_cancelled = false), 0) AS st
+      coalesce((SELECT sum(b.qty) FROM production_batches b WHERE b.product_id = p.id AND b.status = 'received'), 0) - coalesce((SELECT sum(si.qty) FROM sale_items si JOIN sales v ON v.id = si.sale_id WHERE si.product_id = p.id AND v.is_cancelled = false), 0) AS st
       FROM products p WHERE p.is_deleted = false AND EXISTS (SELECT 1 FROM product_materials pm WHERE pm.product_id = p.id)) t WHERE st <= 5 ORDER BY st LIMIT 6`)).rows.map(r => ({ n: r.n, st: num(r.st) }));
   s.low_materials = (await q(`SELECT * FROM (SELECT m.name AS n, m.unit AS u,
       coalesce((SELECT sum(i.qty) FROM material_receipt_items i WHERE i.material_id = m.id), 0) - coalesce((SELECT sum(x.qty) FROM material_usage x WHERE x.material_id = m.id), 0) AS st

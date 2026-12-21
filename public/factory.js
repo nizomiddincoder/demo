@@ -285,9 +285,9 @@ FTABS.warehouse = async function (el) {
     ['Tugagan mahsulot', prodOut.length, 'ta']
   ].map(c => '<div class="scard"><div class="sc-l">' + c[0] + '</div><div class="sc-v num">' + c[1] + '</div><div class="sc-s">' + c[2] + '</div></div>').join('');
   el.innerHTML = pageHead('Ombor', 'Xomashyo va tayyor mahsulot qoldig\'i',
-    '<button class="btn ghost" id="whProdBtn" title="Tayyor mahsulotni omborga kirim qilish — retsept bo\'yicha granula (xomashyo) ombordan ayriladi">' + icon('sparkle', 's') + 'Mahsulot kirimi</button>' +
+    '<button class="btn ghost" id="whProdBtn" title="Mahsulot tayyorlandi — partiya yoziladi, omborga kirim qilinganda xomashyo ayriladi">' + icon('sparkle', 's') + 'Mahsulot tayyorlash</button>' +
     '<button class="btn" id="whRecBtn" title="Xomashyoni omborga kirim qilish">' + icon('download', 's') + 'Xomashyo kirimi</button>') +
-    '<div class="stat-cards">' + cards + '</div>' +
+    '<div class="stat-cards">' + cards + '</div><div id="whPend" style="margin-top:14px"></div>' +
     '<div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin:14px 0">' +
     '<div class="seg" id="whSeg">' + [['all', 'Hammasi'], ['mat', 'Xomashyo'], ['prod', 'Tayyor mahsulot']].map(s => '<button data-s="' + s[0] + '" class="' + (F_WH_SUB === s[0] ? 'on' : '') + '">' + s[1] + '</button>').join('') + '</div>' +
     '<input class="inp" id="whQ" placeholder="Qidirish…" value="' + esc(F_WH_Q) + '" style="max-width:240px"></div>' +
@@ -317,6 +317,7 @@ FTABS.warehouse = async function (el) {
     $('whBody').innerHTML = '<div class="wh-grid" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,430px),1fr));gap:14px;align-items:stretch">' + h + '</div>';
   };
   draw();
+  fPendingPanel($('whPend'), () => renderTab('warehouse'));
   $('whSeg').onclick = e => { const b = e.target.closest('[data-s]'); if (b) { F_WH_SUB = b.dataset.s; renderTab('warehouse'); } };
   $('whQ').oninput = e => { F_WH_Q = e.target.value; draw(); };
   $('whProdBtn').onclick = () => fProdForm(() => renderTab('warehouse'));
@@ -351,7 +352,7 @@ async function fProdForm(onDone) {
   let d;
   try { d = await api('/production/products'); } catch (e) { return toast(e.message); }
   if (!d.products.length) return toast('Avval «Mahsulot yaratish» bo\'limida retseptli mahsulot yarating');
-  openModal('<h3>Mahsulot kirimi (tayyorlash)</h3><div class="muted sm">Tayyor mahsulot omborga kirim bo\'ladi, retsept bo\'yicha granula (xomashyo) ombordan avtomatik ayriladi.</div>' +
+  openModal('<h3>Mahsulot tayyorlash</h3><div class="muted sm">1-bosqich: partiya «kutilmoqda» holatida yoziladi. Xomashyo ombordan <b>omborga kirim qilinganda</b> ayriladi (2-bosqich).</div>' +
     '<label class="auth-lbl" style="margin-top:10px">Mahsulot<select class="inp" id="pdP">' + d.products.map(p => '<option value="' + p.id + '">' + esc(p.name) + '</option>').join('') + '</select></label>' +
     '<div id="pdBatch" style="margin-top:8px"></div>' +
     '<label class="auth-lbl" style="margin-top:10px">Necha dona / kg tayyorlandi<input class="inp" id="pdQ" inputmode="decimal" placeholder="Masalan: 20" autocomplete="off"></label>' +
@@ -361,7 +362,7 @@ async function fProdForm(onDone) {
   const calc = () => {
     const p = d.products.find(x => x.id === +$('pdP').value);
     const n = fnum($('pdQ').value) || 0;
-    $('pdNeed').innerHTML = '<div class="muted sm" style="margin-bottom:4px">Ombordan ayriladi:</div>' + p.items.map(i => {
+    $('pdNeed').innerHTML = '<div class="muted sm" style="margin-bottom:4px">Omborga kirim qilinganda ayriladi:</div>' + p.items.map(i => {
       const need = i.qty * n, bad = need > i.stock + 1e-9;
       return '<div class="li-row"><span>' + esc(i.name) + '</span><span class="num"' + (bad ? ' style="color:var(--danger-strong);font-weight:700"' : '') + '>' +
         fq(Math.round(need * 1000) / 1000) + ' / ' + fq(i.stock) + ' ' + esc(i.unit) + (bad ? ' — yetmaydi' : '') + '</span></div>';
@@ -379,28 +380,62 @@ async function fProdForm(onDone) {
   $('pdS').onclick = async () => {
     try {
       await api('/production', { method: 'POST', body: { product_id: +$('pdP').value, qty: fnum($('pdQ').value), note: $('pdN').value } });
-      closeModal(); toast('Mahsulot omborga kirim bo\'ldi, xomashyo ayrildi', true); onDone();
+      closeModal(); toast('Partiya yozildi — omborga kirim qilinishi kutilmoqda', true); onDone();
     } catch (e) { toast(e.message); }
   };
   setTimeout(() => $('pdQ').focus(), 50);
+}
+
+/* 2-bosqich: kutilayotgan partiyani omborga kirim qilish — xomashyo shu paytda ayriladi */
+async function fReceiveBatch(id, onDone) {
+  if (!(await askModal('Partiya #' + id + ' omborga kirim qilinsinmi? Retsept bo\'yicha xomashyo ombordan ayriladi.', { okText: 'Kirim qilish' }))) return;
+  try { await api('/production/' + id + '/receive', { method: 'POST', body: {} }); toast('Omborga kirim qilindi, xomashyo ayrildi', true); onDone(); }
+  catch (err) { toast(err.message); }
+}
+
+/* Kutilayotgan partiyalar paneli (Ombor sahifalari uchun) */
+async function fPendingPanel(host, onDone) {
+  let d;
+  try { d = await api('/production'); } catch (e) { return; }
+  const list = d.batches.filter(b => b.status === 'pending');
+  if (!list.length) { host.innerHTML = ''; return; }
+  host.innerHTML = '<div class="panel" style="margin-bottom:12px"><div class="p-head"><div class="p-head-l"><span class="ttl-ic">' + icon('sparkle') + '</span><div class="p-title">Omborga kirim kutilmoqda (' + list.length + ')</div></div></div>' +
+    list.map(b => '<div class="li-row"><div><b>#' + b.id + ' · ' + esc(b.product) + ' × ' + fq(b.qty) + '</b>' +
+      '<div class="sub muted">' + b.t + ' · ' + esc(b.by) + ' · ketadi: ' + b.items.map(i => esc(i.name) + ' ' + fq(i.qty) + ' ' + esc(i.unit)).join(', ') + '</div></div>' +
+      '<div style="text-align:right"><button class="btn sm" data-recv="' + b.id + '">Omborga kirim qilish</button> ' +
+      '<button class="icon-btn sm flat danger" data-undo="' + b.id + '" title="Bekor qilish">' + icon('trash', 's') + '</button></div></div>').join('') + '</div>';
+  host.onclick = async e => {
+    const rc = e.target.closest('[data-recv]');
+    if (rc) return fReceiveBatch(rc.dataset.recv, onDone);
+    const u = e.target.closest('[data-undo]');
+    if (u && await askModal('Partiya #' + u.dataset.undo + ' bekor qilinsinmi?', { okText: 'Bekor qilish', danger: true })) {
+      try { await api('/production/' + u.dataset.undo, { method: 'DELETE' }); toast('Bekor qilindi', true); onDone(); } catch (err) { toast(err.message); }
+    }
+  };
 }
 
 async function fProdList(body, admin) {
   const d = await api('/production');
   body.innerHTML = '<div style="margin-bottom:12px"><button class="btn" id="pdNew">' + icon('plus', 's') + 'Mahsulot tayyorlash</button></div>' +
     '<div class="panel"><div class="p-head"><div class="p-head-l"><span class="ttl-ic">' + icon('sparkle') + '</span><div class="p-title">Ishlab chiqarish tarixi</div></div></div>' +
-    (d.batches.map(b => '<div class="li-row"><div><b>#' + b.id + ' · ' + esc(b.product) + ' × ' + fq(b.qty) + '</b>' +
-      '<div class="sub muted">' + b.t + ' · ' + esc(b.by) + ' · ' + b.items.map(i => esc(i.name) + ' ' + fq(i.qty) + ' ' + esc(i.unit)).join(', ') + (b.note ? ' · ' + esc(b.note) : '') + '</div></div>' +
-      '<div style="text-align:right">' + (admin ? '<b class="num">' + fmt(b.cost) + '</b> ' : '') +
-      (admin ? '<button class="icon-btn sm flat danger" data-undo="' + b.id + '" title="Bekor qilish (xomashyo omborga qaytadi)">' + icon('trash', 's') + '</button>' : '') + '</div></div>').join('')
+    (d.batches.map(b => '<div class="li-row"><div><b>#' + b.id + ' · ' + esc(b.product) + ' × ' + fq(b.qty) + '</b> ' +
+      (b.status === 'pending' ? '<span class="badge b-warn nodot">kutilmoqda</span>' : '<span class="badge b-ok nodot">omborga kirim</span>') +
+      '<div class="sub muted">' + b.t + ' · ' + esc(b.by) + (b.status === 'received' && b.received_t ? ' · kirim: ' + b.received_t + ' (' + esc(b.received_by) + ')' : '') + ' · ' +
+      (b.status === 'pending' ? 'ketadi: ' : '') + b.items.map(i => esc(i.name) + ' ' + fq(i.qty) + ' ' + esc(i.unit)).join(', ') + (b.note ? ' · ' + esc(b.note) : '') + '</div></div>' +
+      '<div style="text-align:right">' + (admin && b.status === 'received' ? '<b class="num">' + fmt(b.cost) + '</b> ' : '') +
+      (b.status === 'pending' ? '<button class="btn sm" data-recv="' + b.id + '">Omborga kirim qilish</button> ' : '') +
+      (b.status === 'pending' || admin ? '<button class="icon-btn sm flat danger" data-undo="' + b.id + '" title="' + (b.status === 'pending' ? 'Bekor qilish' : 'Bekor qilish (xomashyo omborga qaytadi)') + '">' + icon('trash', 's') + '</button>' : '') + '</div></div>').join('')
       || '<div class="empty">Hali ishlab chiqarish yozilmagan</div>') + '</div>' +
     (d.writeoffs.length ? '<div class="panel" style="margin-top:12px"><div class="p-head"><div class="p-head-l"><span class="ttl-ic">' + icon('trash') + '</span><div class="p-title">Hisobdan chiqarilgan (brak)</div></div></div>' +
       d.writeoffs.map(w => '<div class="li-row"><div><b>' + esc(w.name) + '</b><div class="sub muted">' + w.t + ' · ' + esc(w.by) + ' · ' + esc(w.note) + '</div></div><b class="num">− ' + fq(w.qty) + ' ' + esc(w.unit) + '</b></div>').join('') + '</div>' : '');
   $('pdNew').onclick = () => fProdForm(() => renderTab('materials'));
   body.onclick = async e => {
+    const rc = e.target.closest('[data-recv]');
+    if (rc) return fReceiveBatch(rc.dataset.recv, () => renderTab('materials'));
     const u = e.target.closest('[data-undo]');
     if (!u) return;
-    if (await askModal('Ishlab chiqarish #' + u.dataset.undo + ' bekor qilinsinmi? Xomashyo omborga qaytadi.', { okText: 'Bekor qilish', danger: true })) {
+    const pend = d.batches.find(x => x.id === +u.dataset.undo)?.status === 'pending';
+    if (await askModal('Partiya #' + u.dataset.undo + ' bekor qilinsinmi?' + (pend ? '' : ' Xomashyo omborga qaytadi.'), { okText: 'Bekor qilish', danger: true })) {
       try { await api('/production/' + u.dataset.undo, { method: 'DELETE' }); toast('Bekor qilindi', true); renderTab('materials'); } catch (err) { toast(err.message); }
     }
   };
@@ -946,7 +981,8 @@ async function fWarehouse() {
     '<button class="icon-btn danger" id="btnLogout" aria-label="Chiqish">' + icon('logout') + '</button></div></header>' +
     '<div class="wrap" id="whWrap">' +
     '<button class="btn big" id="whNew" style="width:100%;margin-bottom:10px">' + icon('plus', 's') + 'Xomashyo kirim qilish</button>' +
-    '<button class="btn big ghost" id="whProd" style="width:100%;margin-bottom:14px">' + icon('sparkle', 's') + 'Mahsulot tayyorlash (xomashyo sarfi)</button>' +
+    '<button class="btn big ghost" id="whProd" style="width:100%;margin-bottom:14px">' + icon('sparkle', 's') + 'Mahsulot tayyorlash</button>' +
+    '<div id="whPend"></div>' +
     '<div class="panel"><div class="p-head"><div class="p-head-l"><span class="ttl-ic">' + icon('database') + '</span><div class="p-title">Ombordagi xomashyo</div></div></div>' +
     (mats.map(m => '<div class="li-row"><b>' + esc(m.name) + '</b><b class="num">' + fq(m.stock) + ' ' + esc(m.unit) + '</b></div>').join('') || '<div class="empty">Hali xomashyo yo\'q</div>') + '</div>' +
     '<div class="panel" style="margin-top:12px"><div class="p-head"><div class="p-head-l"><span class="ttl-ic">' + icon('history') + '</span><div class="p-title">So\'nggi kirimlar</div></div></div>' +
@@ -957,6 +993,7 @@ async function fWarehouse() {
   $('btnLogout').onclick = confirmLogout;
   $('whNew').onclick = () => fReceiptForm({ admin: false, onDone: fWarehouse });
   $('whProd').onclick = () => fProdForm(fWarehouse);
+  fPendingPanel($('whPend'), fWarehouse);
 }
 
 /* ==========================================================

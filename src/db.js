@@ -338,6 +338,10 @@ async function initDb() {
       by_role TEXT NOT NULL DEFAULT 'admin',
       created_at TIMESTAMPTZ NOT NULL DEFAULT now()
     );
+    -- Ikki bosqichli kirim: 'pending' (tayyorlandi, xomashyo hali ayrilmagan) | 'received' (omborga kirim qilindi)
+    ALTER TABLE production_batches ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'received';
+    ALTER TABLE production_batches ADD COLUMN IF NOT EXISTS received_at TIMESTAMPTZ;
+    ALTER TABLE production_batches ADD COLUMN IF NOT EXISTS received_by TEXT;
     -- Mahsulot retseptidagi xarajatlar (elektr, transport...): bir partiya uchun summa
     CREATE TABLE IF NOT EXISTS product_costs (
       id SERIAL PRIMARY KEY,

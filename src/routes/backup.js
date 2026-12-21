@@ -29,7 +29,7 @@ const TABLES = [
   { name: 'material_receipt_items', columns: ['id', 'receipt_id', 'material_id', 'qty', 'unit_price_uzs'] },
   { name: 'dealer_payments', columns: ['id', 'dealer_id', 'amount_uzs', 'note', 'by_name', 'created_at'] },
   { name: 'product_materials', columns: ['product_id', 'material_id', 'qty', 'qty_input', 'unit_input', 'loss_pct'], noId: true },
-  { name: 'production_batches', columns: ['id', 'product_id', 'qty', 'note', 'by_name', 'by_role', 'created_at'] },
+  { name: 'production_batches', columns: ['id', 'product_id', 'qty', 'note', 'by_name', 'by_role', 'created_at', 'status', 'received_at', 'received_by'] },
   { name: 'product_costs', columns: ['id', 'product_id', 'category', 'amount_uzs'] },
   { name: 'batch_costs', columns: ['id', 'batch_id', 'category', 'amount_uzs'] },
   { name: 'material_usage', columns: ['id', 'material_id', 'batch_id', 'qty', 'kind', 'note', 'by_name', 'created_at'] },
